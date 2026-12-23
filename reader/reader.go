@@ -111,7 +111,12 @@ func NewFileReader(filePaths string, batchRows int, batchBytes int, bufferSize i
 func (f *FileReader) Read(reporter *report.Reporter, workers int, maxBytesPerTask int, retryInfo *map[int]int,
 	loadResp *loader.Resp, retryCount int, lineDelimiter byte) {
 	index := 0
-	data := f.pool.Get().([]byte)
+	data := f.pool.Get().([]byte)[:0]
+	defer func() {
+		if data != nil {
+			f.pool.Put(data[:0])
+		}
+	}()
 	count := f.batchRows
 	// sendBytesMap used to record how many bytes a task has sent and whether it has ended
 	// currentTaskMap used to record current task number
@@ -121,6 +126,32 @@ func (f *FileReader) Read(reporter *report.Reporter, workers int, maxBytesPerTas
 	for i := 0; i < workers; i++ {
 		sendBytesMap[i] = maxBytesPerTask
 		currentTaskMap[i] = 1
+	}
+	// Apply the same task selection to full and final partial batches. Advance
+	// task identity even when a batch is skipped during retry.
+	flush := func() {
+		worker := index % workers
+		reporter.Lock.Lock()
+		_, failed := reporter.FailedWorkers[worker]
+		reporter.Lock.Unlock()
+		resume, selected := (*retryInfo)[worker]
+		send := !failed && (len(*retryInfo) == 0 || (selected && currentTaskMap[worker] >= resume))
+		size := len(data)
+		if send && f.sendToQueue(reporter, data, worker) {
+			data = nil
+		}
+		if data != nil {
+			f.pool.Put(data[:0])
+		}
+		reporter.IncrSendBytes(int64(size))
+		sendBytesMap[worker] -= size
+		if sendBytesMap[worker] <= 0 {
+			sendBytesMap[worker] = maxBytesPerTask
+			currentTaskMap[worker]++
+		}
+		data = f.pool.Get().([]byte)[:0]
+		count = f.batchRows
+		index++
 	}
 
 	for _, file := range f.files {
@@ -151,69 +182,39 @@ func (f *FileReader) Read(reporter *report.Reporter, workers int, maxBytesPerTas
 				loadResp.TotalRows++
 			}
 			if count == 0 || len(data) > f.batchBytes {
-				reporter.Lock.Lock()
-				_, needSkipWorker := reporter.FailedWorkers[index%workers]
-				reporter.Lock.Unlock()
-				// if the worker is not failed
-				if !needSkipWorker {
-					needSkipTask := false
-					// need retry
-					if len(*retryInfo) > 0 {
-						// judge if need skip data of task
-						taskIndex, isRetry := (*retryInfo)[index%workers]
-						if !(isRetry && currentTaskMap[index%workers] >= taskIndex) {
-							needSkipTask = true
-						}
-					}
-					// if do not need skip task, send data to queue
-					if !needSkipTask {
-						f.sendToQueue(reporter, data, index%workers)
-					}
-					// update reporter
-					reporter.IncrSendBytes(int64(len(data)))
-					// if sendBytes less than 0,
-					// add task number and reset send byte to maxBytesPerTask
-					sendBytesMap[index%workers] -= len(data)
-					if sendBytesMap[index%workers] <= 0 {
-						sendBytesMap[index%workers] = maxBytesPerTask
-						currentTaskMap[index%workers] += 1
-					}
-				}
-				data = f.pool.Get().([]byte)
-				count = f.batchRows
-				index++
+				flush()
 			}
 		}
 	}
 	// send remain data
 	if len(data) > 0 {
-		reporter.IncrSendBytes(int64(len(data)))
-		(*f.queues)[index%workers] <- data
+		flush()
 	}
 }
 
-func (f *FileReader) sendToQueue(reporter *report.Reporter, data []byte, workerIndex int) {
-	end := false
+func (f *FileReader) sendToQueue(reporter *report.Reporter, data []byte, workerIndex int) bool {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 	for {
+		reporter.Lock.Lock()
+		_, failed := reporter.FailedWorkers[workerIndex]
+		reporter.Lock.Unlock()
+		if failed || atomic.LoadUint64(&reporter.FinishedWorkers) == atomic.LoadUint64(&reporter.TotalWorkers) {
+			return false
+		}
 		select {
 		case (*f.queues)[workerIndex] <- data:
-			end = true
-		case <-time.After(time.Second * 5):
-			reporter.Lock.Lock()
-			_, skip := reporter.FailedWorkers[workerIndex]
-			reporter.Lock.Unlock()
-			if skip {
-				end = true
-			}
-		}
-		if end {
-			return
+			return true
+		case <-ticker.C:
 		}
 	}
 }
 
 // close FileReader
 func (f *FileReader) Close() {
+	for _, file := range f.files {
+		file.Close()
+	}
 	for _, queue := range *f.queues {
 		close(queue)
 	}

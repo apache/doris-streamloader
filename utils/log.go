@@ -37,7 +37,7 @@ func init() {
 	flag.BoolVar(&logAlsoToStderr, "log_also_to_stderr", false, "log also to stderr")
 }
 
-func InitLog(logLevel string) {
+func InitLog(logLevel string, redactor *Redactor) {
 	// log.SetReportCaller(true), caller by filename
 	filenameHook := filename.NewHook()
 	filenameHook.Field = "line"
@@ -59,7 +59,7 @@ func InitLog(logLevel string) {
 			log.SetOutput(output)
 		}
 	} else {
-		log.SetOutput(os.Stdout)
+		log.SetOutput(os.Stderr)
 	}
 
 	level, err := log.ParseLevel(logLevel)
@@ -68,9 +68,9 @@ func InitLog(logLevel string) {
 		os.Exit(1)
 	}
 	log.SetLevel(level)
-	log.SetFormatter(&log.TextFormatter{
+	log.SetFormatter(&redactingFormatter{redactor: redactor, formatter: &log.TextFormatter{
 		FullTimestamp:   true,
 		TimestampFormat: "2006-01-02 15:04:05",
 		DisableQuote:    true,
-	})
+	}})
 }

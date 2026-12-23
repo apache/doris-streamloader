@@ -55,6 +55,29 @@ For additional details and options, refer to our comprehensive docs below.
 
 
 
+## Load results
+
+Use `--output=text` (default) for an overview and detailed result, or
+`--output=json` for one JSON document on stdout. Logs and progress go to stderr.
+For example, append `--output=json > result.json` to the import command above.
+
+The report includes HTTP and Doris statuses, request/response labels, transactions, row counters,
+error details and suggested checks. Missing counters are `null`, not zero.
+`confirmed_success_totals` counts only successful batches, including retries once;
+failed or unconfirmed runs may leave part of the input unsent. Per-batch counters
+from failed responses do not imply committed rows. Response excerpts are bounded
+and credentials are redacted.
+
+Exit codes are `0` for success, `1` for confirmed business/request failures, and
+`2` for an unconfirmed load outcome. A successful load may still filter rows.
+`Publish Timeout` means publication may be delayed and does not trigger a retry.
+Unconfirmed outcomes (including lost/malformed responses and duplicate labels)
+stop automatic retries: check the label/transaction and target data first.
+Non-200 HTTP responses are reported as request failures and are not automatically
+retried, since the HTTP status alone does not prove that no data was committed.
+Reports use `schema_version: 1`. Argument and file initialization errors use stderr
+and a nonzero exit status; the structured report covers requests in the load phase.
+
 ## Docs
 
 [User Guide](https://doris.apache.org/docs/ecosystem/doris-streamloader)

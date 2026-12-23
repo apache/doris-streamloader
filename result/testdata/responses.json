@@ -1,0 +1,182 @@
+[
+  {
+    "name": "success",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 3, \"NumberLoadedRows\": 3, \"NumberFilteredRows\": 0, \"NumberUnselectedRows\": 0, \"LoadBytes\": 12}",
+    "category": "success",
+    "code": "LOAD_SUCCEEDED",
+    "retryable": false
+  },
+  {
+    "name": "filtered",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 3, \"NumberLoadedRows\": 2, \"NumberFilteredRows\": 1, \"NumberUnselectedRows\": 0, \"LoadBytes\": 12}",
+    "category": "success",
+    "code": "ROWS_FILTERED",
+    "retryable": false
+  },
+  {
+    "name": "unselected",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 3, \"NumberLoadedRows\": 2, \"NumberFilteredRows\": 0, \"NumberUnselectedRows\": 1, \"LoadBytes\": 12}",
+    "category": "success",
+    "code": "LOAD_SUCCEEDED",
+    "retryable": false
+  },
+  {
+    "name": "business_failure",
+    "http_status": 200,
+    "body": "{\"Status\": \"Fail\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 3, \"NumberLoadedRows\": 3, \"NumberFilteredRows\": 0, \"NumberUnselectedRows\": 0, \"LoadBytes\": 12, \"Message\": \"too many filtered rows\"}",
+    "category": "business_failure",
+    "code": "LOAD_FAILED",
+    "retryable": true
+  },
+  {
+    "name": "publish_timeout",
+    "http_status": 200,
+    "body": "{\"Status\": \"Publish Timeout\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 3, \"NumberLoadedRows\": 3, \"NumberFilteredRows\": 0, \"NumberUnselectedRows\": 0, \"LoadBytes\": 12}",
+    "category": "success",
+    "code": "VISIBILITY_DELAYED",
+    "retryable": false
+  },
+  {
+    "name": "label_finished",
+    "http_status": 200,
+    "body": "{\"Status\": \"Label Already Exists\", \"ExistingJobStatus\": \"FINISHED\", \"Label\": \"batch-1\"}",
+    "category": "unconfirmed",
+    "code": "LABEL_EXISTS",
+    "retryable": false
+  },
+  {
+    "name": "label_running",
+    "http_status": 200,
+    "body": "{\"Status\": \"Label Already Exists\", \"ExistingJobStatus\": \"RUNNING\", \"Label\": \"batch-1\"}",
+    "category": "unconfirmed",
+    "code": "LABEL_EXISTS",
+    "retryable": false
+  },
+  {
+    "name": "unauthorized",
+    "http_status": 401,
+    "body": "Unauthorized",
+    "category": "request_failure",
+    "code": "HTTP_ERROR",
+    "retryable": false
+  },
+  {
+    "name": "server_error",
+    "http_status": 500,
+    "body": "<html>gateway failed</html>",
+    "category": "request_failure",
+    "code": "HTTP_ERROR",
+    "retryable": false
+  },
+  {
+    "name": "not_connected",
+    "http_status": 0,
+    "body": "",
+    "category": "request_failure",
+    "code": "REQUEST_NOT_SENT",
+    "retryable": true,
+    "error": "dial tcp: connection refused",
+    "not_sent": true
+  },
+  {
+    "name": "upload_timeout",
+    "http_status": 0,
+    "body": "",
+    "category": "unconfirmed",
+    "code": "REQUEST_OUTCOME_UNKNOWN",
+    "retryable": false,
+    "error": "timeout after uploading"
+  },
+  {
+    "name": "read_error",
+    "http_status": 200,
+    "body": "{\"Status\":\"Success\"",
+    "category": "unconfirmed",
+    "code": "REQUEST_OUTCOME_UNKNOWN",
+    "retryable": false,
+    "error": "unexpected EOF"
+  },
+  {
+    "name": "invalid_json",
+    "http_status": 200,
+    "body": "{broken",
+    "category": "unconfirmed",
+    "code": "INVALID_RESPONSE",
+    "retryable": false
+  },
+  {
+    "name": "missing_counters",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\"}",
+    "category": "success",
+    "code": "LOAD_SUCCEEDED",
+    "retryable": false
+  },
+  {
+    "name": "missing_status",
+    "http_status": 200,
+    "body": "{\"Message\": \"unknown\"}",
+    "category": "unconfirmed",
+    "code": "MISSING_STATUS",
+    "retryable": false
+  },
+  {
+    "name": "unknown_status",
+    "http_status": 200,
+    "body": "{\"Status\": \"future-state\"}",
+    "category": "unconfirmed",
+    "code": "UNKNOWN_STATUS",
+    "retryable": false
+  },
+  {
+    "name": "negative_count",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 3, \"NumberLoadedRows\": -1, \"NumberFilteredRows\": 0, \"NumberUnselectedRows\": 0, \"LoadBytes\": 12}",
+    "category": "unconfirmed",
+    "code": "INVALID_COUNTER",
+    "retryable": false
+  },
+  {
+    "name": "invalid_count_type",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 3, \"NumberLoadedRows\": \"three\", \"NumberFilteredRows\": 0, \"NumberUnselectedRows\": 0, \"LoadBytes\": 12}",
+    "category": "unconfirmed",
+    "code": "INVALID_RESPONSE",
+    "retryable": false
+  },
+  {
+    "name": "empty_response",
+    "http_status": 200,
+    "body": "",
+    "category": "unconfirmed",
+    "code": "INVALID_RESPONSE",
+    "retryable": false
+  },
+  {
+    "name": "zero_rows",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 0, \"NumberLoadedRows\": 0, \"NumberFilteredRows\": 0, \"NumberUnselectedRows\": 0, \"LoadBytes\": 0}",
+    "category": "success",
+    "code": "LOAD_SUCCEEDED",
+    "retryable": false
+  },
+  {
+    "name": "credentials",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\", \"TxnId\": 123, \"Label\": \"batch-1\", \"NumberTotalRows\": 3, \"NumberLoadedRows\": 3, \"NumberFilteredRows\": 0, \"NumberUnselectedRows\": 0, \"LoadBytes\": 12, \"Message\": \"password=top-secret; Authorization: Bearer auth-secret\", \"ErrorURL\": \"http://root:top-secret@localhost/errors?token=remote-secret\"}",
+    "category": "success",
+    "code": "LOAD_SUCCEEDED",
+    "retryable": false
+  },
+  {
+    "name": "two_phase_prepared",
+    "http_status": 200,
+    "body": "{\"Status\": \"Success\", \"TwoPhaseCommit\": \"true\", \"TxnId\": 456}",
+    "category": "unconfirmed",
+    "code": "TRANSACTION_PREPARED",
+    "retryable": false
+  }
+]

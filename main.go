@@ -80,10 +80,11 @@ var (
 	maxRetryTimes        int
 	retryInterval        int
 	retryInfo            map[int]int
+	outputFormat         string
 	showVersion          bool
 	queueSize            int
 	lineDelimiter        byte = '\n'
-	bufferPool           = sync.Pool{
+	bufferPool                = sync.Pool{
 		New: func() interface{} {
 			return make([]byte, 0, bufferSize)
 		},
@@ -117,12 +118,31 @@ func initFlags() {
 	flag.BoolVar(&debug, "debug", false, "enable debug")
 	flag.BoolVar(&showVersion, "version", false, "Display the version")
 	flag.IntVar(&queueSize, "queue_size", defaultQueueSize, "memory queue size")
+	flag.StringVar(&outputFormat, "output", "text", "final result format: text or json (logs go to stderr)")
 
 	flag.Parse()
 
+	// Initialize redaction before configuration diagnostics can log user input.
+	sensitiveHeaders := make(map[string]string)
+	for _, item := range strings.Split(header, "?") {
+		parts := strings.SplitN(item, ":", 2)
+		if len(parts) == 2 {
+			sensitiveHeaders[parts[0]] = parts[1]
+		}
+	}
+	logLevel := "info"
+	if debug {
+		logLevel = "debug"
+	}
+	utils.InitLog(logLevel, utils.NewRedactor(userName, password, sensitiveHeaders))
+	if outputFormat != "text" && outputFormat != "json" {
+		log.Error("output must be text or json")
+		os.Exit(1)
+	}
 	paramCheck()
 
 	loadInfo = &loader.LoadInfo{
+		Output:               outputFormat,
 		SourceFilePaths:      sourceFilePaths,
 		Url:                  url,
 		DbName:               dbName,
@@ -146,50 +166,11 @@ func initFlags() {
 		RetryInterval:        retryInterval,
 	}
 
-	loadResp = &loader.Resp{
-		Status:         "Success",
-		TotalRows:      0,
-		FailLoadRows:   0,
-		LoadedRows:     0,
-		FilteredRows:   0,
-		UnselectedRows: 0,
-		LoadBytes:      0,
-		LoadTimeMs:     0,
-		LoadFiles:      []string{},
-	}
-
-	logLevel := "info"
-	// debug print flags
+	loadResp = &loader.Resp{LoadFiles: []string{}}
 	if debug {
-		logLevel = "debug"
-
-		fmt.Println("source_file: ", sourceFilePaths)
-		fmt.Println("url: ", url)
-		fmt.Println("db: ", dbName)
-		fmt.Println("table: ", tableName)
-		fmt.Println("username: ", userName)
-		fmt.Println("password: ", password)
-		// print headers
-		for k, v := range headers {
-			fmt.Printf("header: %s:%s\n", k, v)
-		}
-		fmt.Println("compress: ", compress)
-		fmt.Println("timeout: ", timeout)
-		fmt.Println("batch_row_size: ", batchRows)
-		fmt.Println("batch_byte_size: ", batchBytes)
-		fmt.Println("max_rows_per_task: ", maxRowsPerTask)
-		fmt.Println("max_bytes_per_task: ", maxBytesPerTask)
-		fmt.Println("debug: ", debug)
-		fmt.Println("workers: ", workers)
-		fmt.Println("check_utf8: ", checkUTF8)
-		fmt.Println("report_duration: ", reportDuration)
-		fmt.Println("retry_info: ", retry)
-		fmt.Println("retry_times: ", maxRetryTimes)
-		fmt.Println("retry_interval: ", retryInterval)
-		fmt.Println("queue_size: ", queueSize)
+		log.Debugf("source_file=%s url=%s db=%s table=%s workers=%d output=%s", sourceFilePaths, url, dbName, tableName, workers, outputFormat)
+		log.Debug("Credentials and request headers are omitted from debug output.")
 	}
-
-	utils.InitLog(logLevel)
 }
 
 // Restore hex escape sequences like \xNN to their corresponding characters
@@ -400,15 +381,21 @@ func main() {
 		maxRowsPerTask = math.MinInt32
 		streamLoad.Load(workers, maxRowsPerTask, maxBytesPerTask, &retryInfo)
 		reporter.Report()
-		defer reporter.CloseWait()
 		reader.Read(reporter, workers, maxBytesPerTask, &retryInfo, loadResp, retryCount, lineDelimiter)
 		reader.Close()
 
 		streamLoad.Wait(loadInfo, retryCount, &retryInfo, startTime)
+		reporter.CloseWait()
 		if !loadInfo.NeedRetry || retryCount >= loadInfo.RetryTimes-1 {
 			break
 		}
 		time.Sleep(time.Duration(loadInfo.RetryInterval) * time.Second)
 		retryCount++
 	}
+	summary := loadResp.Results.Summary(time.Since(startTime).Milliseconds())
+	if err := summary.Write(os.Stdout, outputFormat); err != nil {
+		log.Error("Cannot write final report")
+		os.Exit(1)
+	}
+	os.Exit(summary.ExitCode())
 }

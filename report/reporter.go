@@ -19,6 +19,7 @@ package report
 
 import (
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -101,6 +102,7 @@ func getEmptyBar(emptySize int) string {
 
 func (r *Reporter) report() {
 	ticker := time.NewTicker(r.reportDuration * time.Second)
+	defer ticker.Stop()
 	beg := time.Now()
 	last_sent_time := beg
 	last_sent := atomic.LoadInt64(&r.sendBytes)
@@ -122,17 +124,17 @@ func (r *Reporter) report() {
 			last_sent = sent
 			fill := 0
 
-			fmt.Print("\r")
-			fmt.Printf("Progress: [%s%s] %d%% Elapsed: %.2fs Rate: %s/s",
+			fmt.Fprint(os.Stderr, "\r")
+			fmt.Fprintf(os.Stderr, "Progress: [%s%s] %d%% Elapsed: %.2fs Rate: %s/s",
 				getProgressBar(progress, 100, &fill),
 				getEmptyBar(60-fill),
 				progress,
 				beg_duration,
 				humanReadableBytes(rate))
-			fmt.Print("\033[0K")
+			fmt.Fprint(os.Stderr, "\033[0K")
 			// some worker may be failed.
 			if progress == 100 || atomic.LoadUint64(&r.FinishedWorkers) == atomic.LoadUint64(&r.TotalWorkers) {
-				fmt.Print("\nFinishing and publishing data ...\n")
+				fmt.Fprint(os.Stderr, "\nFinishing and publishing data ...\n")
 				r.wg.Done()
 				return
 			}
