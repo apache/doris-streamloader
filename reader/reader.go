@@ -20,16 +20,13 @@ package file
 import (
 	"bufio"
 	"doris-streamloader/loader"
+	"doris-streamloader/precheck"
 	"doris-streamloader/report"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	log "github.com/sirupsen/logrus"
 )
 
 type FileReader struct {
@@ -37,182 +34,124 @@ type FileReader struct {
 	batchBytes int
 	bufferSize int
 	queues     *[]chan []byte
-	files      []*os.File
+	sources    []precheck.Source
 	pool       *sync.Pool
 }
 
-// create FileReader
-func NewFileReader(filePaths string, batchRows int, batchBytes int, bufferSize int, queues *[]chan []byte, pool *sync.Pool, size *int64) *FileReader {
-	var files []*os.File
+func NewFileReader(sources []precheck.Source, batchRows, batchBytes, bufferSize int, queues *[]chan []byte, pool *sync.Pool) *FileReader {
+	return &FileReader{batchRows: batchRows, batchBytes: batchBytes, bufferSize: bufferSize, queues: queues, sources: sources, pool: pool}
+}
 
-	// parse path
-	paths := strings.Split(filePaths, ",")
-	for _, filePath := range paths {
-		matches, err := filepath.Glob(filePath)
-		if len(matches) == 0 {
-			log.Errorf("There is no file, file path: %s", filePath)
-			os.Exit(1)
+// Read keeps batch/task assignment identical across attempts, including skipped
+// batches and the final partial batch. File handles are closed on every path.
+func (f *FileReader) Read(reporter *report.Reporter, workers, maxBytesPerTask int, retryInfo *map[int]int, loadResp *loader.Resp, retryCount int, lineDelimiter byte) *precheck.Issue {
+	index, count := 0, f.batchRows
+	data := f.pool.Get().([]byte)[:0]
+	defer func() {
+		if data != nil {
+			f.pool.Put(data[:0])
 		}
+	}()
+	remaining := make([]int, workers)
+	task := make([]int, workers)
+	for i := range task {
+		remaining[i] = maxBytesPerTask
+		task[i] = 1
+	}
+	flush := func() {
+		worker := index % workers
+		reporter.Lock.Lock()
+		_, failed := reporter.FailedWorkers[worker]
+		reporter.Lock.Unlock()
+		resume, selected := (*retryInfo)[worker]
+		send := !failed && (len(*retryInfo) == 0 || (selected && task[worker] >= resume))
+		size := len(data)
+		if send && f.sendToQueue(reporter, data, worker) {
+			data = nil
+		}
+		if data != nil {
+			f.pool.Put(data[:0])
+		}
+		reporter.IncrSendBytes(int64(size))
+		remaining[worker] -= size
+		if remaining[worker] <= 0 {
+			remaining[worker] = maxBytesPerTask
+			task[worker]++
+		}
+		data = f.pool.Get().([]byte)[:0]
+		count = f.batchRows
+		index++
+	}
+	for _, source := range f.sources {
+		if issue := source.Verify(); issue != nil {
+			return issue
+		}
+		file, err := os.Open(source.Path)
 		if err != nil {
-			log.Errorf("Source file pattern match error, error message : %v", err)
-			os.Exit(1)
+			return precheck.IOError(source.Path, err)
 		}
-
-		for _, match := range matches {
-			fileInfo, err := os.Stat(match)
-			if err != nil {
-				log.Errorf("Get file info error, error message : %v", err)
-				os.Exit(1)
+		issue := func() *precheck.Issue {
+			defer file.Close()
+			info, err := file.Stat()
+			if err != nil || !os.SameFile(source.Info, info) || info.Size() != source.Info.Size() || !info.ModTime().Equal(source.Info.ModTime()) {
+				return precheck.FileIssue("SOURCE_CHANGED", source.Path, "Input changed before it could be read for upload.")
 			}
-
-			if fileInfo.IsDir() {
-				err = filepath.Walk(match, func(path string, info os.FileInfo, err error) error {
-					if err != nil {
-						return err
-					}
-
-					if !info.IsDir() {
-						file, err := os.Open(path)
-						if err != nil {
-							return err
-						}
-						files = append(files, file)
-						*size += info.Size()
-					}
+			loadResp.LoadFiles = append(loadResp.LoadFiles, source.Path)
+			reader := bufio.NewReaderSize(file, f.bufferSize)
+			for {
+				if atomic.LoadUint64(&reporter.FinishedWorkers) == atomic.LoadUint64(&reporter.TotalWorkers) {
 					return nil
-				})
-				if err != nil {
-					log.Errorf("Failed to traverse directory tree, error message : %v", err)
-					os.Exit(1)
 				}
-			} else {
-				file, err := os.Open(match)
-				if err != nil {
-					log.Errorf("Failed to open file, error message : %v", err)
-					os.Exit(1)
+				line, err := reader.ReadBytes(lineDelimiter)
+				if err == io.EOF && len(line) == 0 {
+					break
 				}
-				files = append(files, file)
-				*size += fileInfo.Size()
+				if err != nil && err != io.EOF {
+					return precheck.IOError(source.Path, err)
+				}
+				if err == io.EOF {
+					line = append(line, lineDelimiter)
+				}
+				data = append(data, line...)
+				count--
+				if retryCount == 0 {
+					loadResp.TotalRows++
+				}
+				if count == 0 || len(data) > f.batchBytes {
+					flush()
+				}
+				if err == io.EOF {
+					break
+				}
 			}
+			return source.Verify()
+		}()
+		if issue != nil {
+			return issue
 		}
 	}
-
-	return &FileReader{
-		batchRows:  batchRows,
-		batchBytes: batchBytes,
-		bufferSize: bufferSize,
-		queues:     queues,
-		files:      files,
-		pool:       pool,
-	}
-}
-
-// Read File
-func (f *FileReader) Read(reporter *report.Reporter, workers int, maxBytesPerTask int, retryInfo *map[int]int,
-	loadResp *loader.Resp, retryCount int, lineDelimiter byte) {
-	index := 0
-	data := f.pool.Get().([]byte)
-	count := f.batchRows
-	// sendBytesMap used to record how many bytes a task has sent and whether it has ended
-	// currentTaskMap used to record current task number
-	// record these two to determine which data needs to be reload by using currentTaskMap[workerNumber] >= taskIndex
-	sendBytesMap := make(map[int]int)
-	currentTaskMap := make(map[int]int)
-	for i := 0; i < workers; i++ {
-		sendBytesMap[i] = maxBytesPerTask
-		currentTaskMap[i] = 1
-	}
-
-	for _, file := range f.files {
-		loadResp.LoadFiles = append(loadResp.LoadFiles, file.Name())
-		reader := bufio.NewReaderSize(file, f.bufferSize)
-
-		for {
-			if atomic.LoadUint64(&reporter.FinishedWorkers) == atomic.LoadUint64(&reporter.TotalWorkers) {
-				return
-			}
-			line, err := reader.ReadBytes(lineDelimiter)
-			if err == io.EOF && len(line) == 0 {
-				file.Close()
-				break
-			} else if err != nil {
-				log.Errorf("Read file failed, error message: %v, before retrying, we suggest:\n1.Check the input data files and fix if there is any problem.\n2.Do select count(*) to check whether data is partially loaded.\n3.If the data is partially loaded and duplication is unacceptable, consider dropping the table (with caution that all data in the table will be lost) and retry.\n4.Otherwise, just retry.\n", err)
-				if len(line) != 0 {
-					log.Error("5.When using a specified line delimiter, the file must end with that delimiter.")
-				}
-				os.Exit(1)
-			}
-
-			// copy line into data
-			data = append(data, line...)
-
-			count--
-			if retryCount == 0 {
-				loadResp.TotalRows++
-			}
-			if count == 0 || len(data) > f.batchBytes {
-				reporter.Lock.Lock()
-				_, needSkipWorker := reporter.FailedWorkers[index%workers]
-				reporter.Lock.Unlock()
-				// if the worker is not failed
-				if !needSkipWorker {
-					needSkipTask := false
-					// need retry
-					if len(*retryInfo) > 0 {
-						// judge if need skip data of task
-						taskIndex, isRetry := (*retryInfo)[index%workers]
-						if !(isRetry && currentTaskMap[index%workers] >= taskIndex) {
-							needSkipTask = true
-						}
-					}
-					// if do not need skip task, send data to queue
-					if !needSkipTask {
-						f.sendToQueue(reporter, data, index%workers)
-					}
-					// update reporter
-					reporter.IncrSendBytes(int64(len(data)))
-					// if sendBytes less than 0,
-					// add task number and reset send byte to maxBytesPerTask
-					sendBytesMap[index%workers] -= len(data)
-					if sendBytesMap[index%workers] <= 0 {
-						sendBytesMap[index%workers] = maxBytesPerTask
-						currentTaskMap[index%workers] += 1
-					}
-				}
-				data = f.pool.Get().([]byte)
-				count = f.batchRows
-				index++
-			}
-		}
-	}
-	// send remain data
 	if len(data) > 0 {
-		reporter.IncrSendBytes(int64(len(data)))
-		(*f.queues)[index%workers] <- data
+		flush()
 	}
+	return nil
 }
-
-func (f *FileReader) sendToQueue(reporter *report.Reporter, data []byte, workerIndex int) {
-	end := false
+func (f *FileReader) sendToQueue(reporter *report.Reporter, data []byte, worker int) bool {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 	for {
-		select {
-		case (*f.queues)[workerIndex] <- data:
-			end = true
-		case <-time.After(time.Second * 5):
-			reporter.Lock.Lock()
-			_, skip := reporter.FailedWorkers[workerIndex]
-			reporter.Lock.Unlock()
-			if skip {
-				end = true
-			}
+		reporter.Lock.Lock()
+		_, failed := reporter.FailedWorkers[worker]
+		reporter.Lock.Unlock()
+		if failed || atomic.LoadUint64(&reporter.FinishedWorkers) == atomic.LoadUint64(&reporter.TotalWorkers) {
+			return false
 		}
-		if end {
-			return
+		select {
+		case (*f.queues)[worker] <- data:
+			return true
+		case <-ticker.C:
 		}
 	}
 }
-
-// close FileReader
 func (f *FileReader) Close() {
 	for _, queue := range *f.queues {
 		close(queue)
