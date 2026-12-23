@@ -30,6 +30,7 @@ type Category string
 
 const (
 	Success         Category = "success"
+	InputError      Category = "input_error"
 	BusinessFailure Category = "business_failure"
 	RequestFailure  Category = "request_failure"
 	Unconfirmed     Category = "unconfirmed"

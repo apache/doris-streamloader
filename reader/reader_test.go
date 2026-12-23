@@ -19,6 +19,7 @@ package file
 
 import (
 	"doris-streamloader/loader"
+	"doris-streamloader/precheck"
 	"doris-streamloader/report"
 	"os"
 	"path/filepath"
@@ -28,18 +29,21 @@ import (
 
 func TestFinalBatchUsesRetrySelection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "input")
-	if err := os.WriteFile(path, []byte("a\nb\nc\n"), 0600); err != nil {
-		t.Fatal(err)
+	os.WriteFile(path, []byte("a\nb\nc"), 0600)
+	sources, i := precheck.ResolveSourceFiles(path)
+	if i != nil {
+		t.Fatal(i)
 	}
 	for _, resume := range []int{1, 2, 3} {
 		queues := []chan []byte{make(chan []byte, 10)}
 		pool := &sync.Pool{New: func() interface{} { return make([]byte, 0, 16) }}
-		var size int64
-		reader := NewFileReader(path, 2, 100, 32, &queues, pool, &size)
-		reporter := report.NewReporter(1, size, 1)
+		reader := NewFileReader(sources, 2, 100, 32, &queues, pool)
+		reporter := report.NewReporter(1, 5, 1)
 		retry := map[int]int{0: resume}
 		resp := &loader.Resp{}
-		reader.Read(reporter, 1, 4, &retry, resp, 1, '\n')
+		if i := reader.Read(reporter, 1, 4, &retry, resp, 1, '\n'); i != nil {
+			t.Fatal(i)
+		}
 		reader.Close()
 		var got string
 		for b := range queues[0] {

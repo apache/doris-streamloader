@@ -18,6 +18,7 @@
 package result
 
 import (
+	"doris-streamloader/precheck"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,12 +62,23 @@ type Totals struct {
 	LoadBytes      *int64 `json:"load_bytes"`
 }
 
+// Context contains only selected non-authentication import settings.
+type Context struct {
+	Endpoint string            `json:"endpoint"`
+	Database string            `json:"database"`
+	Table    string            `json:"table"`
+	Options  map[string]string `json:"options"`
+}
 type Summary struct {
-	SchemaVersion    int      `json:"schema_version"`
-	Category         Category `json:"category"`
-	SuccessfulTasks  int      `json:"successful_tasks"`
-	FailedTasks      int      `json:"failed_tasks"`
-	UnconfirmedTasks int      `json:"unconfirmed_tasks"`
+	Precheck         *precheck.Result `json:"precheck,omitempty"`
+	ImportStarted    bool             `json:"import_started"`
+	LocalIssues      []precheck.Issue `json:"local_issues,omitempty"`
+	Context          *Context         `json:"context,omitempty"`
+	SchemaVersion    int              `json:"schema_version"`
+	Category         Category         `json:"category"`
+	SuccessfulTasks  int              `json:"successful_tasks"`
+	FailedTasks      int              `json:"failed_tasks"`
+	UnconfirmedTasks int              `json:"unconfirmed_tasks"`
 	// Totals include only confirmed successful batches, never failed attempts.
 	Confirmed Totals `json:"confirmed_success_totals"`
 	ElapsedMs int64  `json:"elapsed_ms"`
@@ -87,7 +99,7 @@ func add(total **int64, value *int64) {
 func (c *Collector) Summary(elapsedMs int64) Summary {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s := Summary{SchemaVersion: 1, Category: Success, ElapsedMs: elapsedMs, Tasks: []Task{},
+	s := Summary{SchemaVersion: 2, Category: Success, ElapsedMs: elapsedMs, Tasks: []Task{},
 		Scope: "Counters cover confirmed successful batches only. Failed or unconfirmed runs may leave input unsent; null means a counter is unavailable."}
 	s.Confirmed = Totals{new(int64), new(int64), new(int64), new(int64)}
 	for _, t := range c.tasks {
@@ -143,6 +155,31 @@ func (s Summary) Write(w io.Writer, format string) error {
 		return fmt.Errorf("unsupported output format %q", format)
 	}
 	if format == "text" {
+		if s.Precheck != nil {
+			if _, err := fmt.Fprintf(w, "Precheck: %s (%s)\n%s\n", s.Precheck.Status, s.Precheck.Mode, s.Precheck.Scope); err != nil {
+				return err
+			}
+			for _, f := range s.Precheck.Files {
+				if _, err := fmt.Fprintf(w, "%s: checked %d records, %d bytes; complete=%t\n", f.Path, f.CheckedRecords, f.CheckedBytes, f.Complete); err != nil {
+					return err
+				}
+			}
+			for _, i := range s.Precheck.Issues {
+				location := i.File
+				if i.Record != nil {
+					location += fmt.Sprintf(" record %d", *i.Record)
+				}
+				if i.Line != nil {
+					location += fmt.Sprintf(" line %d", *i.Line)
+				}
+				if i.Parameter != "" {
+					location += " option " + i.Parameter
+				}
+				if _, err := fmt.Fprintf(w, "%s [%s]: %s — %s\n", i.Code, location, i.Reason, i.Suggestion); err != nil {
+					return err
+				}
+			}
+		}
 		if _, err := fmt.Fprintf(w, "Load result: %s (successful batches: %d, failed: %d, unconfirmed: %d)\n%s\n", s.Category, s.SuccessfulTasks, s.FailedTasks, s.UnconfirmedTasks, s.Scope); err != nil {
 			return err
 		}

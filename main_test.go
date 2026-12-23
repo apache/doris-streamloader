@@ -188,6 +188,10 @@ func TestCLITextAndJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(text[start:]), &b); err != nil {
 		t.Fatal(err)
 	}
+	a.Precheck.Files[0].Path = "input.csv"
+	b.Precheck.Files[0].Path = "input.csv"
+	a.Precheck.ElapsedMs = 0
+	b.Precheck.ElapsedMs = 0
 	a.ElapsedMs = 0
 	b.ElapsedMs = 0
 	one, _ := json.Marshal(a)
