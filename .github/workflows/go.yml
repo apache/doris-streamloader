@@ -44,3 +44,6 @@ jobs:
 
     - name: Build
       run: bash -e build.sh
+
+    - name: Test
+      run: go test ./...
